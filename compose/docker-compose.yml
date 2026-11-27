@@ -1,12 +1,13 @@
-name: tdl
+name: daily-todo
 services:
   app:
-    container_name: tdl-app
-    image: tdl:local
+    container_name: daily-todo-app
+    image: daily-todo:local
     user: "${TDL_UID:-1000}:${TDL_GID:-1000}"
     environment:
       CONFIG_FILE: /app/config/app.toml
       SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-}"
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-}"
     ports:
       - "${TDL_BIND_ADDRESS:-127.0.0.1}:3456:8080"
     volumes:

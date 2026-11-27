@@ -24,11 +24,11 @@ Username: admin
 Password: admin123
 ```
 
-After signing in, open **Settings → Account** to change the username and password. Enter the current password to save changes. A new password must contain 8–256 characters; leave it empty to keep the existing password. Saving account settings signs out every session, including the current one. Sign in again using the updated credentials. Restarting the application does not reset an existing account to the defaults.
+After signing in, open **Settings → Account** to change the username and password. Enter the current password to save changes. A new password must contain 12–256 characters; leave it empty to keep the existing password. Saving account settings signs out every session, including the current one. Sign in again using the updated credentials. Restarting the application does not reset an existing account to the defaults.
 
 Password fields have an eye button to show or hide the value. The default-credentials panel is hidden until the server confirms it should be shown. After the first successful change to a different password, the whole panel disappears permanently, including after a restart or a later change back to the original password. Renaming the account, leaving the new password empty, or submitting the same password does not trigger this flag. Existing databases are migrated by checking the stored password hash, not by guessing from the username.
 
-Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations. Sessions last 30 days, survive server restarts, and use an HttpOnly, SameSite=Strict cookie; only a hash of each session token is stored. Signing out revokes that session. Task and export APIs require a valid session. Login attempts are limited to 10 per client IP in five minutes.
+Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes with 600,000 iterations. Sessions last 30 days, survive server restarts, and use an HttpOnly, SameSite=Strict cookie; only a hash of each session token is stored. Signing out revokes that session. Task and export APIs require a valid session. Login attempts are limited to 10 per client IP in five minutes. Behind a reverse proxy every request arrives from the proxy's address, so list the proxy in `TRUSTED_PROXY_IPS`; requests from those addresses are then counted by the visitor address in Cloudflare's `CF-Connecting-IP` header. Other clients cannot set that header to change their counted address. Pages are sent with `X-Frame-Options: DENY` and a content security policy so other sites cannot embed them, and HTTPS deployments (secure cookies enabled) also send HSTS.
 
 ### Languages and themes
 
@@ -61,13 +61,12 @@ Keep an existing `app.toml` when upgrading; `cp -n` will not overwrite it. The d
 
 ```text
 compose/
-  docker-compose.yml          # Runs the already-built tdl:local image
+  docker-compose.yml          # Runs the already-built daily-todo:local image
   config/
     app.example.toml          # Committed configuration template
     app.toml                  # Local runtime configuration; ignored by Git
   data/
     todo.sqlite3              # Primary database, including account and sessions
-    daily-todo.yml            # Task/history copy refreshed by HTTP export
 ```
 
 Open [http://localhost:3456](http://localhost:3456), sign in, and change the default credentials in Settings. Compose binds to `127.0.0.1` by default, so the service is available only on the host computer. The container runs as the supplied UID/GID and needs write access to `compose/data/`. Configuration is mounted read-only into the container.
@@ -84,16 +83,16 @@ TDL_BIND_ADDRESS=0.0.0.0
 
 Replace the UID and GID with the output of `id -u` and `id -g` on the host, then run `docker compose up -d` from that folder. Connect the phone to the same network and open `http://<host-lan-address>:3456` using the host's LAN address. Binding to `0.0.0.0` makes the service listen on all host interfaces; access still depends on the host firewall and network.
 
-The repository-root `compose.yaml` is the development entry point: `docker compose up -d --build` builds from source and mounts the same `compose/data/` and `compose/config/` directories. The deployment folder's `docker-compose.yml` only runs `tdl:local`; it has no build instructions. Use one entry point at a time.
+The repository-root `compose.yaml` is the development entry point: `docker compose up -d --build` builds from source and mounts the same `compose/data/` and `compose/config/` directories. The deployment folder's `docker-compose.yml` only runs `daily-todo:local`; it has no build instructions. Use one entry point at a time.
 
 For a Docker-capable NAS, copy the deployment folder and provide an image built for the NAS CPU architecture. A local image is not automatically available on another machine. For example, save it on the build machine and load the transferred archive on the NAS:
 
 ```sh
 # Build machine
-docker save -o tdl-local.tar tdl:local
+docker save -o daily-todo-local.tar daily-todo:local
 
 # NAS, after transferring the archive and deployment folder
-docker load -i tdl-local.tar
+docker load -i daily-todo-local.tar
 cd compose
 TDL_UID="$(id -u)" TDL_GID="$(id -g)" docker compose up -d
 ```
@@ -139,7 +138,7 @@ Recreating with `docker compose up -d` applies a changed environment value. Comp
 
 ## Export and import data
 
-**Export data** downloads YML (YAML) by default, with JSON available as an alternative. Both contain all tasks and their history events. Exports exclude account credentials and sessions and do not modify task history. Each authenticated HTTP export also atomically saves a YML copy as `compose/data/daily-todo.yml`, even when the requested download is JSON. This is a snapshot from the export request, not a live-synchronized file; later task changes appear in it only after another export. Deleting a task does not change exports or backups already saved; importing an old export can restore a deleted task.
+**Export data** downloads YML (YAML) by default, with JSON available as an alternative. Both contain all tasks and their history events. Exports exclude account credentials and sessions and do not modify task history. Exporting only produces the download; it does not write files on the server. (Versions before v0.2.4 also saved a `daily-todo.yml` copy in the data folder on every export; an existing copy is left untouched.) Deleting a task does not change exports or backups already saved; importing an old export can restore a deleted task.
 
 On desktop browsers that implement the File System Access save picker, in a secure context such as localhost or HTTPS, the app opens the system save dialog before fetching the export. Choose a folder and filename there. Cancelling the picker stops the operation without starting a fallback download. A failed write or close attempts to abort the writable stream and does not report success.
 
@@ -168,20 +167,20 @@ Import merges task history without clearing existing data. An identical export o
 
 The primary database is `compose/data/todo.sqlite3`. While the service runs, SQLite may also create `-wal` and `-shm` files. Tasks, priority order, history events, account credentials, and sessions are persisted in this host-mounted directory. The application does not automatically expire task history. Changes to task text, dates, and status append history events. Deleting a task removes that task and all its events in one transaction. Long-term availability depends on retaining the data and maintaining usable backups.
 
-For a complete backup, stop the container, copy the entire `compose/data/` directory and retain `compose/config/app.toml`, then start the container again. To restore, stop the container, retain a copy of the current data, put the backed-up directory and configuration back at the same mounted paths, and restart to verify them. Do not copy only the main database file while the service is running and omit its WAL. A database backup includes account and session records as well as task history; a YML/JSON export and `daily-todo.yml` do not.
+For a complete backup, stop the container, copy the entire `compose/data/` directory and retain `compose/config/app.toml`, then start the container again. To restore, stop the container, retain a copy of the current data, put the backed-up directory and configuration back at the same mounted paths, and restart to verify them. Do not copy only the main database file while the service is running and omit its WAL. A database backup includes account and session records as well as task history; a YML/JSON export does not.
 
 The app does not schedule external backups. Keep the database, exports, and configuration in locations you control. The Git ignore rules exclude runtime data, exports, backups, local `.env` files, and private `docs/`. Review files before publishing a repository and do not force-add private data.
 
 ## Development and verification
 
-Before tagging and packaging a release, update `APP_VERSION` in `dist/settings.mjs` and check the committed version in each checkout used to package the NAS or Pages deployment. Replace the example with the planned tag.
+Before tagging and packaging a release, update `APP_VERSION` in `dist/settings.mjs` (with the `v` prefix) and in `backend/server.py` (without it; a test checks they match), and check the committed version in each checkout used to package the NAS or Pages deployment. Replace the example with the planned tag.
 
 ```sh
-release_tag=v0.2.2
+release_tag=v0.2.4
 git show HEAD:dist/settings.mjs | grep -Fx "const APP_VERSION = '$release_tag';"
 ```
 
-Package the checked commit only if the command prints the expected version. After deployment, open Settings on NAS and Pages and verify the same version in the title.
+The server adds `?v=<APP_VERSION>` to same-origin script and stylesheet URLs in the HTML and to module imports, so a browser or Cloudflare cache cannot mix files from two releases after an upgrade. Package the checked commit only if the command prints the expected version. After deployment, open Settings on NAS and Pages and verify the same version in the title.
 
 Run directly with Python 3.13:
 
@@ -197,6 +196,7 @@ The direct server defaults to `127.0.0.1:8080`. Its environment variables are:
 | `PORT` | `8080` | Server port; Compose publishes it as host port 3456. |
 | `DATA_DIR` | `./data` | SQLite data directory. |
 | `DIST_DIR` | `./dist` | Static frontend directory. |
+| `TRUSTED_PROXY_IPS` | Empty | Comma-separated reverse-proxy addresses whose `CF-Connecting-IP` header is trusted for login rate limiting. |
 | `CONFIG_FILE` | Optional `./config/app.toml` | Main-process configuration file; an explicitly selected file must exist. Compose sets `/app/config/app.toml`. |
 | `TZ` | Configured time zone, otherwise `Asia/Hong_Kong` | Overrides application date boundaries when provided. |
 | `SESSION_COOKIE_SECURE` | Configured value, otherwise `false` | A nonempty value overrides configuration; use `true` or `1` for HTTPS. |
