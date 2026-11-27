@@ -85,6 +85,17 @@ test('reordering persists and stale edits cannot overwrite notes or delete reuse
   assert.throws(() => store.delete(second.id, { created_at: second.created_at }), code('TASK_CHANGED'));
 });
 
+test('deleting a task edited in another tab is refused', () => {
+  const { store, on } = environment();
+  const task = store.create({ title: 'Draft' });
+  on('2026-10-29T23:31:00Z');
+  store.patch(task.id, { title: 'Edited elsewhere', created_at: task.created_at });
+  assert.throws(() => store.delete(task.id, { created_at: task.created_at, revision: task.revision }), code('TASK_CHANGED'));
+  const current = store.day(task.day).tasks.find((item) => item.id === task.id);
+  store.delete(task.id, { created_at: task.created_at, revision: current.revision });
+  assert.ok(!store.day(task.day).tasks.some((item) => item.id === task.id));
+});
+
 test('invalid inputs do not alter saved data', () => {
   const { store, values } = environment();
   store.current();

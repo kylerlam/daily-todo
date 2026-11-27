@@ -2,7 +2,7 @@
 
 This `codex/demo` branch is a standalone, static demo of Daily Todo. Open it and try the task list and calendar without signing in. Demo changes stay in your browser’s localStorage until the next Hong Kong calendar day.
 
-The demo includes the production features through `e6f0f25` on `main` (`v0.2.3`). The public demo is available on Cloudflare Pages. [daily-todo-demo.pages.dev](https://daily-todo-demo.pages.dev/)
+The demo includes the production features through `838734d` on `main` (`v0.2.4`). The public demo is available on Cloudflare Pages. [daily-todo-demo.pages.dev](https://daily-todo-demo.pages.dev/)
 
 ## Try the demo locally
 

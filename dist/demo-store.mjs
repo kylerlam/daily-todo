@@ -87,7 +87,8 @@ function validateStored(data) {
 
 function taskView(task, event) {
   return { id: task.id, title: event.title, notes: event.notes, created_at: task.created_at, day: task.day,
-    position: task.position, notes_revision: task.notes,
+    // The latest event's time changes with every edit, so a delete can tell the task changed in another tab.
+    position: task.position, notes_revision: task.notes, revision: event.at,
     completed: event.kind === 'complete', completed_at: event.kind === 'complete' ? event.state_at : null, discarded: event.kind === 'discard' };
 }
 
@@ -232,10 +233,12 @@ export function createDemoStore({ storage, clock = () => new Date() } = {}) {
       return taskView(task, data.events.at(-1));
     },
     delete(id, changes) {
-      fields(changes, ['created_at']);
+      fields(changes, ['created_at', 'revision']);
       const data = read(), task = data.tasks.find((item) => item.id === id);
       if (!task) fail('NOT_FOUND');
-      if (task.created_at !== changes.created_at) fail('TASK_CHANGED');
+      const latest = data.events.filter((event) => event.task_id === id).at(-1);
+      if (task.created_at !== changes.created_at
+        || (Object.hasOwn(changes, 'revision') && changes.revision !== latest?.at)) fail('TASK_CHANGED');
       data.tasks = data.tasks.filter((item) => item.id !== id);
       data.events = data.events.filter((event) => event.task_id !== id);
       save(data);

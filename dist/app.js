@@ -497,7 +497,7 @@ $('#task-dialog').addEventListener('cancel', (event) => { if (formSaving) event.
 $('#keep-task').addEventListener('click', () => $('#delete-dialog').close());
 $('#confirm-delete').addEventListener('click', () => {
   $('#delete-dialog').close();
-  if (deletingTask) mutateTask(deletingTask.id, { created_at: deletingTask.created_at }, 'taskDeleted', 'DELETE');
+  if (deletingTask) mutateTask(deletingTask.id, { created_at: deletingTask.created_at, revision: deletingTask.revision }, 'taskDeleted', 'DELETE');
 });
 $('#previous-month').addEventListener('click', () => selectDate(shiftMonth(state.month, -1) + '-01'));
 $('#next-month').addEventListener('click', () => selectDate(shiftMonth(state.month, 1) + '-01'));

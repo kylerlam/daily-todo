@@ -1,7 +1,7 @@
 import { applyTranslations, getLocale, setLocale, t } from './i18n.mjs';
 import { THEMES, getTheme, setTheme, applyTheme } from './theme.mjs';
 
-const APP_VERSION = 'v0.2.3';
+const APP_VERSION = 'v0.2.4';
 
 export function initSettings() {
   applyTheme();
