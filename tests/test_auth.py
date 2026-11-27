@@ -10,7 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend.server import SESSION_SECONDS, Store, make_server, password_hash
+from backend.server import SESSION_SECONDS, Store, client_ip, make_server, password_hash
 
 
 class AuthTests(unittest.TestCase):
@@ -229,6 +229,20 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.request("PATCH", "/api/account", {
             "username": "admin", "current_password": "admin123", "new_password": "twelve-chars"}, cookie)[0], 200)
 
+    def test_client_ip_trusts_cloudflare_header_only_from_cloudflare_edges(self):
+        proxies = frozenset({"192.168.1.123"})
+        cases = [
+            ("192.168.1.123", {"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "203.0.113.9"}, "203.0.113.9"),
+            ("192.168.1.123", {"X-Real-IP": "2606:4700::1", "CF-Connecting-IP": "2001:db8::5"}, "2001:db8::5"),
+            ("192.168.1.123", {"X-Real-IP": "162.158.1.1"}, "162.158.1.1"),
+            ("192.168.1.123", {"X-Real-IP": "198.51.100.7", "CF-Connecting-IP": "203.0.113.9"}, "198.51.100.7"),
+            ("192.168.1.123", {"CF-Connecting-IP": "203.0.113.9"}, "192.168.1.123"),
+            ("198.51.100.7", {"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "203.0.113.9"}, "198.51.100.7"),
+        ]
+        for peer, headers, expected in cases:
+            with self.subTest(peer=peer, headers=headers):
+                self.assertEqual(client_ip(peer, headers, proxies), expected)
+
     def test_login_limit_uses_cloudflare_address_only_behind_trusted_proxy(self):
         self.server.shutdown()
         self.server.server_close()
@@ -241,12 +255,12 @@ class AuthTests(unittest.TestCase):
         with patch("backend.server.time.monotonic", return_value=1000):
             for _ in range(10):
                 self.assertEqual(self.request("POST", "/api/auth/login", wrong,
-                                              headers={"CF-Connecting-IP": "203.0.113.9"})[0], 401)
-            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"CF-Connecting-IP": "203.0.113.9"})
+                                              headers={"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "203.0.113.9"})[0], 401)
+            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "203.0.113.9"})
             self.assertEqual((status, data["code"]), (429, "RATE_LIMITED"))
             self.assertEqual(self.request("POST", "/api/auth/login", {"username": "admin", "password": "admin123"},
-                                          headers={"CF-Connecting-IP": "198.51.100.4"})[0], 200)
-            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"CF-Connecting-IP": "not-an-ip"})
+                                          headers={"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "198.51.100.4"})[0], 200)
+            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"X-Real-IP": "162.158.1.1", "CF-Connecting-IP": "not-an-ip"})
             self.assertEqual(status, 401)
 
     def test_export_excludes_authentication_and_migration_preserves_history(self):
