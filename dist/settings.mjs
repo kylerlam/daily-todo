@@ -4,7 +4,7 @@ import { authRequest, errorMessage, redirectToLogin } from './auth.mjs';
 import { initPasswordFields } from './password-field.mjs';
 import { importData, readImportFile } from './import-file.mjs';
 
-const APP_VERSION = 'v0.2.3';
+const APP_VERSION = 'v0.2.4';
 
 export function initSettings(user = null) {
   applyTheme();
@@ -27,8 +27,8 @@ export function initSettings(user = null) {
       <form id="account-form">
         <label class="field"><span data-i18n="username">Username</span><input id="account-username" name="username" autocomplete="username" required minlength="2" maxlength="64"></label>
         <div class="field"><label for="account-current-password" data-i18n="currentPassword">Current password</label><span class="password-field"><input id="account-current-password" name="current_password" type="password" autocomplete="current-password" data-password-field required maxlength="256"></span></div>
-        <div class="field"><label for="account-new-password" data-i18n="newPassword">New password</label><span class="password-field"><input id="account-new-password" name="new_password" type="password" autocomplete="new-password" data-password-field minlength="8" maxlength="256"></span></div>
-        <p class="field-hint" data-i18n="newPasswordHint">At least 8 characters. Leave empty to keep your current password.</p>
+        <div class="field"><label for="account-new-password" data-i18n="newPassword">New password</label><span class="password-field"><input id="account-new-password" name="new_password" type="password" autocomplete="new-password" data-password-field minlength="12" maxlength="256"></span></div>
+        <p class="field-hint" data-i18n="newPasswordHint">At least 12 characters. Leave blank to keep your current password.</p>
         <p class="form-error" id="account-error" role="alert" hidden></p>
         <div class="dialog-actions"><button class="button primary" type="submit" id="save-account" data-i18n="saveAccount">Save account</button></div>
       </form>

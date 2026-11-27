@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date, datetime
 import hashlib
 import hmac
+import ipaddress
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,7 +16,6 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
-import tempfile
 import threading
 import time
 import tomllib
@@ -29,7 +29,9 @@ else:
     from data_transfer import ImportDataError, MAX_IMPORT_BYTES, merge_export, read_export
 
 
+APP_VERSION = "0.2.4"
 MAX_BODY = 32768
+MIN_PASSWORD_LENGTH = 12
 PASSWORD_ITERATIONS = 600000
 SESSION_SECONDS = 30 * 24 * 60 * 60
 TASK_PATCH_FIELDS = {"title", "notes", "notes_revision", "completed", "discarded", "day", "before_id", "created_at"}
@@ -61,6 +63,45 @@ def load_config(path=None):
         raise ValueError("Invalid app configuration type.")
     ZoneInfo(settings["timezone"])
     return settings
+
+
+ASSET_REFERENCE = re.compile(r"""((?:src|href)=["'])(/[^"'?#]+\.(?:js|mjs|css))(["'])""")
+MODULE_IMPORT = re.compile(r"""(\bfrom\s+["']\./[^"'?#]+\.mjs)(["'])""")
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; "
+                                "frame-ancestors 'none'"),
+}
+
+
+def versioned_assets(content, suffix):
+    """Tag same-origin asset URLs with the release so edge and browser caches cannot mix versions."""
+    if suffix not in (".html", ".js", ".mjs"):
+        return content
+    text = content.decode("utf-8")
+    if suffix == ".html":
+        text = ASSET_REFERENCE.sub(rf"\g<1>\g<2>?v={APP_VERSION}\g<3>", text)
+    text = MODULE_IMPORT.sub(rf"\g<1>?v={APP_VERSION}\g<2>", text)
+    return text.encode("utf-8")
+
+
+def trusted_proxies(value=None):
+    """Parse TRUSTED_PROXY_IPS: peers allowed to report the visitor address in CF-Connecting-IP."""
+    value = os.environ.get("TRUSTED_PROXY_IPS", "") if value is None else value
+    return frozenset(str(ipaddress.ip_address(item.strip())) for item in value.split(",") if item.strip())
+
+
+def client_ip(peer, headers, proxies):
+    """Use Cloudflare's visitor address only when the direct peer is a configured reverse proxy."""
+    if peer in proxies:
+        try:
+            return str(ipaddress.ip_address(headers.get("CF-Connecting-IP", "").strip()))
+        except ValueError:
+            pass
+    return peer
 
 
 def password_hash(password, salt):
@@ -256,8 +297,8 @@ class Store:
             raise RequestError("Use a username without control characters or outer spaces.", code="INVALID_USERNAME")
         current = credential_text(data.get("current_password"), "INVALID_CURRENT_PASSWORD", 0, 256)
         new_password = None
-        if "new_password" in data and data["new_password"] != "":
-            new_password = credential_text(data["new_password"], "INVALID_PASSWORD", 8, 256)
+        if "new_password" in data and data["new_password"] not in ("", current):
+            new_password = credential_text(data["new_password"], "INVALID_PASSWORD", MIN_PASSWORD_LENGTH, 256)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             account = db.execute("SELECT * FROM accounts WHERE id=1").fetchone()
@@ -285,6 +326,7 @@ class Store:
             "id": row["id"], "title": row["title"], "notes": row["notes"],
             "notes_revision": notes_revision(row["notes"]),
             "created_at": row["created_at"], "day": row["day"], "position": row["position"],
+            "revision": row["revision"],
             "completed": row["kind"] == "complete",
             "completed_at": row["state_at"] if row["kind"] == "complete" else None,
             "discarded": row["kind"] == "discard",
@@ -293,7 +335,7 @@ class Store:
     @staticmethod
     def latest(db, task_id):
         row = db.execute("""
-            SELECT t.*, e.kind, e.state_at FROM tasks t JOIN events e ON e.id =
+            SELECT t.*, e.kind, e.state_at, e.id AS revision FROM tasks t JOIN events e ON e.id =
                 (SELECT MAX(id) FROM events WHERE task_id = t.id) WHERE t.id = ?
         """, (task_id,)).fetchone()
         if row is None:
@@ -367,18 +409,19 @@ class Store:
         pending.insert(index, task["id"])
         db.executemany("UPDATE tasks SET position=? WHERE id=?", enumerate(pending, 1))
 
-    def delete(self, task_id, expected_created_at=None):
+    def delete(self, task_id, expected_created_at=None, expected_revision=None):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             old = self.latest(db, task_id)
-            if expected_created_at is not None and old["created_at"] != expected_created_at:
+            if (expected_created_at is not None and old["created_at"] != expected_created_at or
+                    expected_revision is not None and old["revision"] != expected_revision):
                 raise RequestError("The task has changed. Refresh before deleting it.", 409, "TASK_CHANGED")
             db.execute("DELETE FROM events WHERE task_id=?", (task_id,))
             db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
     def rows_on(self, db, selected):
         return db.execute("""
-            SELECT t.*, e.kind, e.state_at
+            SELECT t.*, e.kind, e.state_at, e.id AS revision
             FROM tasks t JOIN events e ON e.id = (
                 SELECT MAX(id) FROM events WHERE task_id=t.id
             ) WHERE t.day = ? ORDER BY t.position = 0, t.position, t.id
@@ -405,7 +448,7 @@ class Store:
         today = self.today()
         with closing(self.connect()) as db, db:
             rows = db.execute("""
-                SELECT t.*, e.kind, e.state_at FROM tasks t JOIN events e ON e.id =
+                SELECT t.*, e.kind, e.state_at, e.id AS revision FROM tasks t JOIN events e ON e.id =
                     (SELECT MAX(id) FROM events WHERE task_id=t.id) ORDER BY t.day, t.position = 0, t.position, t.id
             """).fetchall()
             tasks = [self.task(row) for row in rows if row["kind"] == "todo"
@@ -431,35 +474,21 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             return merge_export(db, value)
 
-    def export(self, save=False):
+    def export(self):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN")
-            value = {"format": "tdl-export", "version": 1, "timezone": str(self.zone),
+            return {"format": "tdl-export", "version": 1, "timezone": str(self.zone),
                     "exported_at": self.now(),
                     "tasks": [{key: val for key, val in dict(row).items() if key != "position" or val}
                               for row in db.execute("SELECT * FROM tasks ORDER BY id")],
                     "events": [{key: val for key, val in dict(row).items() if val is not None}
                                for row in db.execute("SELECT * FROM events ORDER BY id")]}
-        if save:
-            temporary = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
-                                                 prefix=".daily-todo-", suffix=".tmp", delete=False) as stream:
-                    temporary = stream.name
-                    stream.write(dump_yaml(value))
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(temporary, self.path.parent / "daily-todo.yml")
-            finally:
-                if temporary and Path(temporary).exists():
-                    Path(temporary).unlink()
-        return value
 
-
-def make_server(host, port, store, dist_dir, secure_cookie=None):
+def make_server(host, port, store, dist_dir, secure_cookie=None, proxies=None):
     dist = Path(dist_dir).resolve()
     if secure_cookie is None:
         secure_cookie = os.environ.get("SESSION_COOKIE_SECURE", "false").lower() in ("1", "true")
+    proxies = trusted_proxies() if proxies is None else frozenset(proxies)
     attempts = defaultdict(deque)
     attempts_lock = threading.Lock()
 
@@ -468,7 +497,10 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
+            if secure_cookie:
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
             self.send_header("Cache-Control", "no-store" if self.path.startswith("/api/") else "no-cache")
             if self.pending_cookie is not None:
                 self.send_header("Set-Cookie", self.pending_cookie)
@@ -515,6 +547,9 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
             if self.headers.get_content_type() != "application/json":
                 raise RequestError("Use application/json.", 415, "UNSUPPORTED_CONTENT_TYPE")
 
+        def client_ip(self):
+            return client_ip(self.client_address[0], self.headers, proxies)
+
         def check_login_limit(self):
             now = time.monotonic()
             with attempts_lock:
@@ -523,7 +558,7 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
                         attempts[ip].popleft()
                     if not attempts[ip]:
                         del attempts[ip]
-                history = attempts[self.client_address[0]]
+                history = attempts[self.client_ip()]
                 if len(history) >= 10:
                     raise RequestError("Too many login attempts. Try again in five minutes.", 429, "RATE_LIMITED")
                 history.append(now)
@@ -566,7 +601,7 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
                     token, user = store.login(self.body())
                     self.set_session_cookie(token)
                     with attempts_lock:
-                        attempts.pop(self.client_address[0], None)
+                        attempts.pop(self.client_ip(), None)
                     return self.send_json({"user": user})
                 if path == "/api/auth/logout" and self.command == "POST":
                     validate_fields(self.body(), set())
@@ -598,7 +633,7 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
                         export_format = query.get("format", ["yml"])[0]
                         if export_format not in ("json", "yml", "yaml"):
                             raise RequestError("The export format must be yml, yaml or json.", code="INVALID_EXPORT_FORMAT")
-                        data = store.export(save=True)
+                        data = store.export()
                         if export_format == "json":
                             return self.send_json(data, filename=f"tdl-{store.today()}.json")
                         return self.send_bytes(dump_yaml(data).encode(), "application/yaml; charset=utf-8",
@@ -621,10 +656,13 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
                     return self.send_json(store.patch(int(match[1]), data))
                 if self.command == "DELETE" and match:
                     data = self.body()
-                    validate_fields(data, {"created_at"})
+                    validate_fields(data, {"created_at", "revision"})
                     if not isinstance(data.get("created_at"), str) or not data["created_at"]:
                         raise RequestError("Provide the task creation timestamp.", code="INVALID_CREATED_AT")
-                    store.delete(int(match[1]), data["created_at"])
+                    revision = data.get("revision")
+                    if revision is not None and (type(revision) is not int or not 0 < revision < 2 ** 63):
+                        raise RequestError("Provide a valid task revision.", code="INVALID_REVISION")
+                    store.delete(int(match[1]), data["created_at"], revision)
                     return self.send_json({"ok": True})
                 raise RequestError("This method is not allowed.", 405, "METHOD_NOT_ALLOWED")
             except RequestError as error:
@@ -663,7 +701,7 @@ def make_server(host, port, store, dist_dir, secure_cookie=None):
             content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
                 content_type += "; charset=utf-8"
-            self.send_bytes(target.read_bytes(), content_type)
+            self.send_bytes(versioned_assets(target.read_bytes(), target.suffix), content_type)
 
         do_GET = handle_request
         do_HEAD = handle_request

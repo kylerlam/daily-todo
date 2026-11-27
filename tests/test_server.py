@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend.server import MAX_BODY, RequestError, Store, dump_yaml, make_server
+from backend.server import APP_VERSION, MAX_BODY, RequestError, Store, dump_yaml, make_server
 
 
 class StoreTests(unittest.TestCase):
@@ -323,7 +323,6 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["tasks"], [])
         self.assertEqual(json.loads(body)["events"], [])
-        self.assertNotIn(task["title"], (self.store.path.parent / "daily-todo.yml").read_text())
 
     def test_stale_delete_cannot_remove_new_task_with_reused_id(self):
         original = self.store.create({"title": "旧的临时想法"})
@@ -447,17 +446,41 @@ class HttpTests(unittest.TestCase):
         status, _, body = self.request("POST", "/api/import", body=b"[" * 10000 + b"]" * 10000)
         self.assertEqual((status, json.loads(body)["code"]), (400, "INVALID_JSON"))
 
-    def test_export_writes_identical_atomic_host_snapshot(self):
-        self.store.create({"title": "Saved outside the container"})
-        status, _, body = self.request("GET", "/api/export")
+    def test_export_is_read_only_and_leaves_no_host_file(self):
+        self.store.create({"title": "Only in the download"})
+        for path in ("/api/export", "/api/export?format=json"):
+            self.assertEqual(self.request("GET", path)[0], 200)
+        self.assertEqual(sorted(p.name for p in self.store.path.parent.iterdir() if not p.name.startswith("todo.sqlite3")), [])
+
+    def test_delete_rejects_task_changed_on_another_device(self):
+        task = self.store.create({"title": "Draft"})
+        path = f'/api/tasks/{task["id"]}'
+        self.store.patch(task["id"], {"title": "Edited elsewhere"})
+        status, _, body = self.request("DELETE", path, {"created_at": task["created_at"], "revision": task["revision"]})
+        self.assertEqual((status, json.loads(body)["code"]), (409, "TASK_CHANGED"))
+        self.assertEqual(len(self.store.export()["tasks"]), 1)
+        for revision in ("1", 0, True, 2 ** 63):
+            self.assertEqual(self.request("DELETE", path, {"created_at": task["created_at"], "revision": revision})[0], 400)
+        current = self.store.day(task["day"])["tasks"][0]
+        self.assertEqual(self.request("DELETE", path, {"created_at": task["created_at"], "revision": current["revision"]})[0], 200)
+
+    def test_static_assets_carry_release_version(self):
+        dist = Path(self.directory.name) / "dist"
+        (dist / "index.html").write_text('<link rel="icon" href="/icon.svg?v=2"><link rel="stylesheet" href="/style.css">'
+                                         '<script type="module" src="/app.js"></script><a href="#top">')
+        (dist / "app.js").write_text("import { t } from './i18n.mjs';\nexport const app = 1;")
+        html = self.request("GET", "/")[2].decode()
+        self.assertIn(f'href="/style.css?v={APP_VERSION}"', html)
+        self.assertIn(f'src="/app.js?v={APP_VERSION}"', html)
+        self.assertIn('href="/icon.svg?v=2"', html)
+        self.assertIn('href="#top"', html)
+        status, _, script = self.request("GET", f"/app.js?v={APP_VERSION}")
         self.assertEqual(status, 200)
-        snapshot = self.store.path.parent / "daily-todo.yml"
-        self.assertEqual(snapshot.read_bytes(), body)
-        self.store.create({"title": "Keep previous file if rename fails"})
-        with patch("backend.server.os.replace", side_effect=OSError("simulated full filesystem")):
-            self.assertEqual(self.request("GET", "/api/export")[0], 500)
-        self.assertEqual(snapshot.read_bytes(), body)
-        self.assertEqual(list(self.store.path.parent.glob(".daily-todo-*.tmp")), [])
+        self.assertIn(f"from './i18n.mjs?v={APP_VERSION}'", script.decode())
+
+    def test_backend_version_matches_settings_page(self):
+        settings = (Path(__file__).resolve().parent.parent / "dist/settings.mjs").read_text()
+        self.assertIn(f"const APP_VERSION = 'v{APP_VERSION}';", settings)
 
     def test_invalid_http_inputs_and_traversal_have_json_errors(self):
         requests = [("GET", "/api/day?date=2026-02-30", None),

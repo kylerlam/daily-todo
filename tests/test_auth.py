@@ -156,8 +156,11 @@ class AuthTests(unittest.TestCase):
         restarted = Store(Path(self.directory.name) / "data", clock=lambda: self.now, timezone="Asia/Hong_Kong")
         self.assertFalse(restarted.show_default_credentials())
         cookie, _ = self.login("renamed", "better-password")
+        status, _, data = self.request("PATCH", "/api/account", {
+            "username": "renamed", "current_password": "better-password", "new_password": "admin123"}, cookie)
+        self.assertEqual((status, data["code"]), (400, "INVALID_PASSWORD"))
         self.assertEqual(self.request("PATCH", "/api/account", {
-            "username": "renamed", "current_password": "better-password", "new_password": "admin123"}, cookie)[0], 200)
+            "username": "renamed", "current_password": "better-password", "new_password": "another-password"}, cookie)[0], 200)
         Store(Path(self.directory.name) / "data", clock=lambda: self.now, timezone="Asia/Hong_Kong")
         self.assertFalse(self.request("GET", "/api/auth/status")[2]["show_default_credentials"])
 
@@ -197,6 +200,54 @@ class AuthTests(unittest.TestCase):
             self.assertEqual((status, data["code"]), (429, "RATE_LIMITED"))
         with patch("backend.server.time.monotonic", return_value=1301):
             self.login()
+
+    def test_responses_forbid_framing_and_https_deployments_send_hsts(self):
+        headers = self.request("GET", "/login.html")[1]
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertNotIn("Strict-Transport-Security", headers)
+        secure = make_server("127.0.0.1", 0, self.store, Path(self.directory.name) / "dist", secure_cookie=True)
+        thread = threading.Thread(target=secure.serve_forever, daemon=True)
+        thread.start()
+        try:
+            connection = HTTPConnection(*secure.server_address, timeout=10)
+            connection.request("GET", "/api/health")
+            response = connection.getresponse()
+            response.read()
+            self.assertEqual(response.getheader("Strict-Transport-Security"), "max-age=31536000")
+            connection.close()
+        finally:
+            secure.shutdown()
+            secure.server_close()
+            thread.join()
+
+    def test_new_password_needs_twelve_characters(self):
+        cookie, _ = self.login()
+        status, _, data = self.request("PATCH", "/api/account", {
+            "username": "admin", "current_password": "admin123", "new_password": "elevenchars"}, cookie)
+        self.assertEqual((status, data["code"]), (400, "INVALID_PASSWORD"))
+        self.assertEqual(self.request("PATCH", "/api/account", {
+            "username": "admin", "current_password": "admin123", "new_password": "twelve-chars"}, cookie)[0], 200)
+
+    def test_login_limit_uses_cloudflare_address_only_behind_trusted_proxy(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.server = make_server("127.0.0.1", 0, self.store, Path(self.directory.name) / "dist",
+                                  proxies={"127.0.0.1"})
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        wrong = {"username": "admin", "password": "wrong"}
+        with patch("backend.server.time.monotonic", return_value=1000):
+            for _ in range(10):
+                self.assertEqual(self.request("POST", "/api/auth/login", wrong,
+                                              headers={"CF-Connecting-IP": "203.0.113.9"})[0], 401)
+            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"CF-Connecting-IP": "203.0.113.9"})
+            self.assertEqual((status, data["code"]), (429, "RATE_LIMITED"))
+            self.assertEqual(self.request("POST", "/api/auth/login", {"username": "admin", "password": "admin123"},
+                                          headers={"CF-Connecting-IP": "198.51.100.4"})[0], 200)
+            status, _, data = self.request("POST", "/api/auth/login", wrong, headers={"CF-Connecting-IP": "not-an-ip"})
+            self.assertEqual(status, 401)
 
     def test_export_excludes_authentication_and_migration_preserves_history(self):
         task = self.store.create({"title": "must survive"})

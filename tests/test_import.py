@@ -77,8 +77,8 @@ class ImportTests(unittest.TestCase):
             with self.subTest(day=day):
                 expected = self.source.day(day)["tasks"]
                 actual = [row for row in self.target.day(day)["tasks"] if row["id"] in imported_ids]
-                self.assertEqual([{k: v for k, v in row.items() if k != "id"} for row in actual],
-                                 [{k: v for k, v in row.items() if k != "id"} for row in expected])
+                self.assertEqual([{k: v for k, v in row.items() if k not in ("id", "revision")} for row in actual],
+                                 [{k: v for k, v in row.items() if k not in ("id", "revision")} for row in expected])
 
     def test_repeat_import_skips_and_newer_prefix_only_appends_missing_history(self):
         task = self.source.create({"title": "Read daily", "notes": "Chapter one"})

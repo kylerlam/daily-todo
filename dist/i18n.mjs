@@ -116,7 +116,7 @@ const entries = {
   hidePassword: ['Hide password', 'Ocultar contraseña', '隐藏密码', '隱藏密碼'],
   currentPassword: ['Current password', 'Contraseña actual', '当前密码', '目前密碼'],
   newPassword: ['New password', 'Nueva contraseña', '新密码', '新密碼'],
-  newPasswordHint: ['Leave blank to keep your current password.', 'Déjala vacía para conservar la contraseña actual.', '留空则保留当前密码。', '留空則保留目前密碼。'],
+  newPasswordHint: ['At least 12 characters. Leave blank to keep your current password.', 'Al menos 12 caracteres. Déjala vacía para conservar la contraseña actual.', '至少 12 个字符。留空则保留当前密码。', '至少 12 個字元。留空則保留目前密碼。'],
   saveAccount: ['Save account', 'Guardar cuenta', '保存账号', '儲存帳戶'],
   accountChangeHint: ['Enter your current password to change account details. Saving signs out every device. Sign in again with your updated credentials.', 'Introduce tu contraseña actual para cambiar los datos de la cuenta. Al guardar se cierra la sesión en todos los dispositivos. Vuelve a entrar con los datos actualizados.', '修改账号信息时，请输入当前密码。保存后所有设备都会退出登录，请使用更新后的账号信息重新登录。', '修改帳戶資料時，請輸入目前密碼。儲存後所有裝置都會登出，請使用更新後的帳戶資料重新登入。'],
   signOut: ['Sign out', 'Cerrar sesión', '退出登录', '登出'],
